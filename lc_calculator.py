@@ -881,21 +881,29 @@ def get_top_call_oi(ticker_obj, top_n=5, max_expirations=3, retries=3):
                         st.markdown(f"**資金輪動對 {target} 的判斷**：\n{macro_judgment}")
 
                   
-if top_calls is not None and not top_calls.empty:
-    st.markdown("**期權 Top 5 Call（最高未平倉量）**")
-    st.dataframe(
-        top_calls,
-        use_container_width=True,
-        hide_index=True
-    )
-    st.caption(
-        "未平倉量顯示尚未平倉的合約數，"
-        "單靠數據無法確定多空方向或支撐價位。"
-    )
-else:
-    st.warning(
-        f"期權資料暫時無法取得：{options_status}"
-    )
+                    top_calls, options_exp, options_status = get_top_call_oi(
+                        ticker_obj, top_n=5
+                    )
+
+                    st.markdown(f"### 📊 {target} 即時戰情")
+
+                    # 其他原本的戰情顯示程式碼保留
+
+                    if top_calls is not None and not top_calls.empty:
+                        st.markdown("**期權 Top 5 Call（最高未平倉量）**")
+                        st.dataframe(
+                            top_calls,
+                            use_container_width=True,
+                            hide_index=True
+                        )
+                        st.caption(
+                            "未平倉量顯示尚未平倉的合約數，"
+                            "單靠數據無法確定多空方向或支撐價位。"
+                        )
+                    else:
+                        st.warning(
+                            f"期權資料暫時無法取得：{options_status}"
+                        )
 
 
                     st.divider()
