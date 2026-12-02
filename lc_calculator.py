@@ -487,6 +487,7 @@ else:
     import yfinance as yf
     from datetime import datetime
     import requests
+    import time
     from bs4 import BeautifulSoup
 
     class InsiderAgent:
@@ -514,18 +515,79 @@ else:
         is_spike = df['Volume'].iloc[-1] >= (df['Vol_MA20'].iloc[-1] * multiplier)
         return df, (is_green and is_spike)
 
-    def get_top_call_oi(ticker_obj, top_n=5):
+
+def get_top_call_oi(ticker_obj, top_n=5, max_expirations=3, retries=3):
+    """
+    期權抓取強化版：
+    1. 最多重試3次
+    2. 第一個到期日沒有資料時，繼續檢查下一個
+    3. 顯示真正的錯誤原因
+    """
+    last_error = "未知錯誤"
+
+    for attempt in range(retries):
         try:
-            if not ticker_obj.options: return None
-            exp = ticker_obj.options[0]
-            chain = ticker_obj.option_chain(exp)
-            calls = chain.calls.sort_values('openInterest', ascending=False).head(top_n)
-            if calls.empty: return None
-            calls = calls[['strike', 'lastPrice', 'volume', 'openInterest']].fillna(0).copy()
-            calls.columns = ['履約價', '權利金', '成交量', '未平倉量']
-            return calls.reset_index(drop=True)
-        except:
-            return None
+            expirations = ticker_obj.options
+
+            if not expirations:
+                raise RuntimeError("Yahoo Finance 沒有回傳到期日")
+
+            errors = []
+
+            for exp in expirations[:max_expirations]:
+                try:
+                    chain = ticker_obj.option_chain(exp)
+                    calls = chain.calls
+
+                    if calls is None or calls.empty:
+                        continue
+
+                    if "openInterest" not in calls.columns:
+                        errors.append(f"{exp}: 缺少 openInterest 欄位")
+                        continue
+
+                    calls = calls.copy()
+
+                    calls["openInterest"] = pd.to_numeric(
+                        calls["openInterest"], errors="coerce"
+                    ).fillna(0)
+
+                    calls = calls.sort_values(
+                        "openInterest", ascending=False
+                    ).head(top_n)
+
+                    if calls.empty:
+                        continue
+
+                    calls = calls[
+                        ["strike", "lastPrice", "volume", "openInterest"]
+                    ].fillna(0).copy()
+
+                    calls.columns = [
+                        "履約價", "權利金", "成交量", "未平倉量"
+                    ]
+
+                    return calls.reset_index(drop=True), exp, "成功"
+
+                except Exception as e:
+                    errors.append(f"{exp}: {str(e)}")
+
+            if errors:
+                raise RuntimeError("；".join(errors[-3:]))
+
+            raise RuntimeError(
+                f"已檢查前 {min(max_expirations, len(expirations))} "
+                "個到期日，均沒有可用的 Call 資料"
+            )
+
+        except Exception as e:
+            last_error = str(e)
+
+            if attempt < retries - 1:
+                time.sleep(1.5 * (attempt + 1))
+
+    return None, None, f"重試 {retries} 次仍失敗：{last_error}"
+
 
     def calculate_1_3_day_strength_score(info, hist_5d, days_to_earnings, short_percent, vol_ratio, is_leveraged_etf=False):
         score = 0
@@ -799,7 +861,9 @@ else:
 
                     macro_judgment = get_ticker_specific_macro_judgment(target, sector, macro_changes, leveraged)
 
-                    top_calls = get_top_call_oi(ticker_obj, top_n=5)
+                    top_calls, options_exp, options_status = get_top_call_oi(
+    ticker_obj, top_n=5
+)
 
                     st.markdown(f"### 📊 {target} 即時戰情")
                     c1, c2, c3 = st.columns(3)
@@ -816,10 +880,23 @@ else:
                         st.markdown(macro_export_str)
                         st.markdown(f"**資金輪動對 {target} 的判斷**：\n{macro_judgment}")
 
-                    if top_calls is not None and not top_calls.empty:
-                        st.markdown("**期權 Top 5 Call（最高未平倉量）**")
-                        st.dataframe(top_calls, use_container_width=True, hide_index=True)
-                        st.caption("未平倉量顯示尚未平倉的合約數，單靠數據無法確定多空方向或支撐價位。")
+                  
+if top_calls is not None and not top_calls.empty:
+    st.markdown("**期權 Top 5 Call（最高未平倉量）**")
+    st.dataframe(
+        top_calls,
+        use_container_width=True,
+        hide_index=True
+    )
+    st.caption(
+        "未平倉量顯示尚未平倉的合約數，"
+        "單靠數據無法確定多空方向或支撐價位。"
+    )
+else:
+    st.warning(
+        f"期權資料暫時無法取得：{options_status}"
+    )
+
 
                     st.divider()
                     st.markdown("### 📋 一鍵匯出戰報（複製給AI分析）")
@@ -827,7 +904,7 @@ else:
                     options_str = ""
                     if top_calls is not None and not top_calls.empty:
                         try:
-                            exp_date = ticker_obj.options[0]
+                            exp_date = options_exp
                             exp_date_str = f"結算日 {exp_date}"
                         except:
                             exp_date_str = "結算日 未知"
